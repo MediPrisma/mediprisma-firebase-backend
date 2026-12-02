@@ -35,6 +35,7 @@ const PROBLEM_LABELS: Readonly<Record<string, string>> = {
   "duplicate": "重複值",
   "value-unit": "單位或數值",
   "name": "名稱",
+  "wrong-item": "項目對錯",
   "other": "其他",
   "unspecified": "未選類型",
 };

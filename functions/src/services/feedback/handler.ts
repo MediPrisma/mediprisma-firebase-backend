@@ -105,6 +105,10 @@ const ISSUE_TYPE_VALUES = new Set([
   "other",
 ]);
 const SEVERITY_VALUES = new Set(["low", "medium", "high", "critical"]);
+// The header's quick 回報 panel (source "quick") offers only these three;
+// 資料錯誤 goes to submitLabDataReport instead.
+const QUICK_ISSUE_TYPE_VALUES = new Set(["ai", "ui", "other"]);
+const MIN_DESCRIPTION_LENGTH = 20;
 
 const createReportId = (): string => {
   const date = new Date().toISOString().slice(0, 10).replace(/-/g, "");
@@ -190,25 +194,32 @@ export const handleFeedback = async (
     const body = payload as unknown as FeedbackRequest;
 
     const {
-      email,
       issueType,
       severity,
-      description,
       steps,
       images,
       systemInfo,
+      source,
       reportId: submittedReportId,
     } = body;
+    // The quick 回報 panel may send no email (anonymous session) and no
+    // description; every other caller keeps the original contract.
+    const quick = source === "quick";
+    const email = quick && (body.email === undefined || body.email === "") ?
+      "" : body.email;
+    const description = quick && body.description === undefined ?
+      "" : body.description;
 
     if (
+      (source !== undefined && source !== "quick") ||
       typeof email !== "string" ||
-      !EMAIL_PATTERN.test(email) ||
+      (!(quick && email === "") && !EMAIL_PATTERN.test(email)) ||
       typeof issueType !== "string" ||
-      !ISSUE_TYPE_VALUES.has(issueType) ||
+      !(quick ? QUICK_ISSUE_TYPE_VALUES : ISSUE_TYPE_VALUES).has(issueType) ||
       typeof severity !== "string" ||
       !SEVERITY_VALUES.has(severity) ||
       typeof description !== "string" ||
-      description.trim().length < 20 ||
+      (!quick && description.trim().length < MIN_DESCRIPTION_LENGTH) ||
       (steps !== undefined && typeof steps !== "string") ||
       !hasValidSystemInfo(systemInfo) ||
       (submittedReportId !== undefined &&
@@ -267,6 +278,7 @@ export const handleFeedback = async (
       systemInfo,
       validatedImages.length,
       reportId,
+      source,
     );
 
     const plainTextContent = generatePlainText(
@@ -278,6 +290,7 @@ export const handleFeedback = async (
       systemInfo,
       validatedImages.length,
       reportId,
+      source,
     );
 
     const issueTypeLabel = getIssueTypeLabel(issueType);
@@ -289,7 +302,7 @@ export const handleFeedback = async (
       {
         from: feedbackFrom,
         to: [feedbackTo],
-        replyTo: email,
+        ...(email !== "" && {replyTo: email}),
         subject: `[問題回報 ${reportId}] ${issueTypeLabel} - ${severityLabel}`,
         html: emailContent,
         text: plainTextContent,

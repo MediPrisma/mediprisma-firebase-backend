@@ -56,6 +56,29 @@ export function getSeverityLabel(severity: string): string {
 }
 
 /**
+ * The reporter's email as shown in the notice; the quick panel may send none.
+ * @param {string} email - Reporter email, possibly "".
+ * @return {string} Display text.
+ */
+const emailText = (email: string): string => email || "（未提供）";
+
+/**
+ * The description as shown in the notice; the quick panel may send none.
+ * @param {string} description - Issue description, possibly "".
+ * @return {string} Display text.
+ */
+const descriptionText = (description: string): string =>
+  description.trim() || "（未填寫）";
+
+/**
+ * Where the report was sent from.
+ * @param {string | undefined} source - Request source.
+ * @return {string} Display text.
+ */
+const sourceText = (source: string | undefined): string =>
+  source === "quick" ? "頁首回報" : "設定頁問題回報";
+
+/**
  * Generate HTML email content for feedback.
  * @param {string} email - Reporter email.
  * @param {string} issueType - Issue type.
@@ -65,6 +88,7 @@ export function getSeverityLabel(severity: string): string {
  * @param {object} systemInfo - System information.
  * @param {number} imageCount - Number of attached screenshots.
  * @param {string} reportId - User-visible report reference.
+ * @param {string | undefined} source - Request source ("quick" or absent).
  * @return {string} HTML email content.
  */
 export function generateEmailHTML(
@@ -76,6 +100,7 @@ export function generateEmailHTML(
   systemInfo: FeedbackRequest["systemInfo"],
   imageCount = 0,
   reportId = "unknown",
+  source?: FeedbackRequest["source"],
 ): string {
   const issueTypeLabel = getIssueTypeLabel(issueType);
   const severityLabel = getSeverityLabel(severity);
@@ -161,7 +186,12 @@ export function generateEmailHTML(
         <span class="label">回報編號:</span> ${escapeHtml(reportId)}
       </div>
       <div class="section">
-        <span class="label">回報者 Email:</span> ${escapeHtml(email)}
+        <span class="label">回報者 Email:</span> ${
+  escapeHtml(emailText(email))
+}
+      </div>
+      <div class="section">
+        <span class="label">回報入口:</span> ${escapeHtml(sourceText(source))}
       </div>
       
       <div class="section">
@@ -186,7 +216,7 @@ export function generateEmailHTML(
           background: white;
           padding: 12px;
           border-radius: 6px;
-        ">${escapeHtml(description)}</div>
+        ">${escapeHtml(descriptionText(description))}</div>
       </div>
       
       ${steps ? `
@@ -279,6 +309,7 @@ export function generateEmailHTML(
  * @param {object} systemInfo - System information.
  * @param {number} imageCount - Number of attached screenshots.
  * @param {string} reportId - User-visible report reference.
+ * @param {string | undefined} source - Request source ("quick" or absent).
  * @return {string} Plain text email content.
  */
 export function generatePlainText(
@@ -290,6 +321,7 @@ export function generatePlainText(
   systemInfo: FeedbackRequest["systemInfo"],
   imageCount = 0,
   reportId = "unknown",
+  source?: FeedbackRequest["source"],
 ): string {
   const issueTypeLabel = getIssueTypeLabel(issueType);
   const severityLabel = getSeverityLabel(severity);
@@ -302,12 +334,13 @@ export function generatePlainText(
 Medical Note System - Issue Report
 
 回報編號: ${reportId}
-回報者 Email: ${email}
+回報者 Email: ${emailText(email)}
+回報入口: ${sourceText(source)}
 問題類型: ${issueTypeLabel}
 影響程度: ${severityLabel}
 
 問題描述:
-${description}
+${descriptionText(description)}
 
 ${steps ? `重現步驟:\n${steps}\n` : ""}
 ${imageCount > 0 ? `圖片附件: ${imageCount} 張（請見郵件附件）\n` : ""}

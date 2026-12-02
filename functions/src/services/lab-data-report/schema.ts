@@ -28,6 +28,8 @@ const PROBLEM_TYPES = [
   "duplicate",
   "value-unit",
   "name",
+  // 項目對錯: the row is mapped to the wrong test item.
+  "wrong-item",
   "other",
   // The reporter did not pick one; the rows carry the evidence.
   "unspecified",
