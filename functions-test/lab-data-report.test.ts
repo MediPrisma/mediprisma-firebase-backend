@@ -507,6 +507,12 @@ describe("normalizeLabDataReport — screenshot", () => {
     expect(rejectWith({
       contentType: "image/webp", data: fakeJpeg(64).toString("base64"),
     }).reason).toBe("screenshot.data: not the claimed image type");
+    // "RIFF"/"WEBP" with every byte's top bit set is not a WebP header.
+    const highBit = fakeWebp(64);
+    for (const i of [0, 1, 2, 3, 8, 9, 10, 11]) highBit[i] |= 0x80;
+    expect(rejectWith({
+      contentType: "image/webp", data: highBit.toString("base64"),
+    }).reason).toBe("screenshot.data: not the claimed image type");
   });
 
   it("refuses other types, bad base64 and anything off-contract", () => {
@@ -823,6 +829,18 @@ describe("handleLabDataReport (Firestore emulator)", () => {
       big as never,
     );
     expect(big.statusCode).toBe(413);
+
+    // A small screenshot does not lend its unused allowance to the rows.
+    const withShot = {...payload(), screenshot: jpegShot(64)};
+    const shotLength = withShot.screenshot.data.length;
+    const lent = mockRes();
+    await handleLabDataReport(
+      mockReq(withShot, {
+        rawBody: Buffer.alloc(4 * 1024 * 1024 + shotLength + 1),
+      }) as never,
+      lent as never,
+    );
+    expect(lent.statusCode).toBe(413);
 
     const get = mockRes();
     await handleLabDataReport(

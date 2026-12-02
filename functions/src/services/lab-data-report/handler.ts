@@ -96,10 +96,12 @@ export const RATE_LIMIT_COLLECTION = "labDataReportRateLimits";
 export const SUBMISSION_KEYS_COLLECTION = "labDataReportKeys";
 const SUBMISSION_KEY_TTL_MS = 24 * 60 * 60 * 1000;
 export const RETENTION_DAYS = 90;
-// Rows and raw rows keep their 4 MB; an attached screenshot (≤ 1 MB, sent
-// as base64) rides on top of it.
+// Everything but the screenshot keeps its 4 MB; only an attached screenshot
+// (≤ 1 MB, sent as base64) may add its own size on top. MAX_BODY_BYTES is
+// the absolute ceiling checked before parsing.
+export const REPORT_BODY_BYTES = 4 * 1024 * 1024;
 export const MAX_BODY_BYTES =
-  4 * 1024 * 1024 + Math.ceil(MAX_SCREENSHOT_BYTES / 3) * 4 + 1024;
+  REPORT_BODY_BYTES + Math.ceil(MAX_SCREENSHOT_BYTES / 3) * 4 + 1024;
 
 // The screenshot is stored as Bytes in the report's row subcollection
 // ("screenshot-0", "screenshot-1"; kind "screenshot"), so the admin-only
@@ -247,6 +249,12 @@ export const handleLabDataReport = async (
   let normalized;
   try {
     const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
+    const shotData = body?.screenshot?.data;
+    const shotBytes = typeof shotData === "string" ? shotData.length : 0;
+    if (bodyBytes(req) - shotBytes > REPORT_BODY_BYTES) {
+      res.status(413).json({success: false, error: "Payload too large"});
+      return;
+    }
     normalized = normalizeLabDataReport(body);
   } catch (error) {
     const reason = error instanceof LabDataReportError ?

@@ -75,9 +75,11 @@ export function hasExpectedSignature(
       signature.every((value, index) => bytes[index] === value);
   }
 
+  // Raw bytes, not toString("ascii"): that decoding drops each byte's top
+  // bit, so 0xD2 0xC9 0xC6 0xC6 would read as "RIFF".
   return bytes.length >= 12 &&
-    bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
-    bytes.subarray(8, 12).toString("ascii") === "WEBP";
+    bytes.subarray(0, 4).equals(Buffer.from("RIFF", "latin1")) &&
+    bytes.subarray(8, 12).equals(Buffer.from("WEBP", "latin1"));
 }
 
 /**
