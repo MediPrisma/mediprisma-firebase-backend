@@ -177,6 +177,111 @@ describe("production feedback handler attachments", () => {
     expect(mockSend).not.toHaveBeenCalled();
   });
 
+  describe("quick 回報 panel (source: quick)", () => {
+    const quickRequest = (changes: Record<string, unknown>) => {
+      const request = feedbackRequest();
+      const body: Record<string, unknown> = {
+        ...request.body, source: "quick", ...changes,
+      };
+      for (const key of Object.keys(body)) {
+        if (body[key] === undefined) delete body[key];
+      }
+      return {...request, body};
+    };
+    const send = async (request: unknown) => {
+      const response = mockResponse();
+      await handleFeedback(request as never, response as never);
+      return response;
+    };
+
+    it("accepts no email and no description", async () => {
+      const response = await send(quickRequest({
+        email: undefined, description: undefined, issueType: "ui",
+      }));
+
+      expect(response.statusCode).toBe(200);
+      const message = mockSend.mock.calls[0][0];
+      expect(message).not.toHaveProperty("replyTo");
+      expect(message.text).toContain("回報者 Email: （未提供）");
+      expect(message.text).toContain("回報入口: 頁首回報");
+      expect(message.text).toContain("（未填寫）");
+      expect(message.html).toContain("（未提供）");
+    });
+
+    it("accepts an empty email and a short description", async () => {
+      const response = await send(quickRequest({
+        email: "", description: "壞了", issueType: "other",
+      }));
+
+      expect(response.statusCode).toBe(200);
+      expect(mockSend.mock.calls[0][0].text).toContain("壞了");
+    });
+
+    it("keeps the reporter email as reply-to when sent", async () => {
+      const response = await send(quickRequest({description: ""}));
+
+      expect(response.statusCode).toBe(200);
+      expect(mockSend.mock.calls[0][0].replyTo)
+        .toBe("reporter@example.test");
+    });
+
+    it("accepts each quick category and refuses the others", async () => {
+      for (const issueType of ["ai", "ui", "other"]) {
+        expect((await send(quickRequest({issueType}))).statusCode).toBe(200);
+      }
+      for (const issueType of ["data", "bug", "feature"]) {
+        expect((await send(quickRequest({issueType}))).statusCode).toBe(400);
+      }
+    });
+
+    it("still rejects an invalid email", async () => {
+      expect((await send(quickRequest({email: "not-an-email"}))).statusCode)
+        .toBe(400);
+      expect((await send(quickRequest({email: 42}))).statusCode).toBe(400);
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
+    it("rejects an unknown source", async () => {
+      expect((await send(quickRequest({source: "header"}))).statusCode)
+        .toBe(400);
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("settings dialog (no source) keeps the original contract", () => {
+    const send = async (changes: Record<string, unknown>) => {
+      const request = feedbackRequest();
+      const body: Record<string, unknown> = {...request.body, ...changes};
+      for (const key of Object.keys(body)) {
+        if (body[key] === undefined) delete body[key];
+      }
+      const response = mockResponse();
+      await handleFeedback({...request, body} as never, response as never);
+      return response;
+    };
+
+    it("sends an old-style request as before", async () => {
+      const response = await send({issueType: "bug"});
+
+      expect(response.statusCode).toBe(200);
+      const message = mockSend.mock.calls[0][0];
+      expect(message.replyTo).toBe("reporter@example.test");
+      expect(message.text).toContain("回報入口: 設定頁問題回報");
+    });
+
+    it("still requires an email", async () => {
+      expect((await send({email: undefined})).statusCode).toBe(400);
+      expect((await send({email: ""})).statusCode).toBe(400);
+      expect((await send({email: "not-an-email"})).statusCode).toBe(400);
+    });
+
+    it("still requires a 20-character description", async () => {
+      expect((await send({description: undefined})).statusCode).toBe(400);
+      expect((await send({description: "太短的說明"})).statusCode).toBe(400);
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+  });
+
   it("requires a verified Firebase session", async () => {
     mockVerifyFirebaseIdToken.mockImplementationOnce(async (_req, res) => {
       (res as ReturnType<typeof mockResponse>)

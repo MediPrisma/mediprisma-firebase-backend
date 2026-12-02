@@ -179,6 +179,21 @@ describe("normalizeLabDataReport", () => {
     expect(report.description).toBe("");
   });
 
+  it("accepts the 項目對錯 problem type (wrong-item)", () => {
+    const {report} = normalizeLabDataReport({
+      ...payload(), problemType: "wrong-item",
+    });
+    expect(report.problemType).toBe("wrong-item");
+    expect(report.schemaVersion).toBe(1);
+    const mail = composeLabReportNotice({
+      reportId: "LDR-1", problemType: "wrong-item",
+      flaggedCategories: ["chem"], categories: [{categoryId: "chem", rows: 5}],
+      rowCount: 5, includesValues: false, dataSource: "demo", site: "unknown",
+      hasDescription: false,
+    });
+    expect(mail.subject).toBe("[檢驗資料回報] 生化 · 項目對錯 · 5 列");
+  });
+
   it("rejects an unsupported schema, bad enums and oversized arrays", () => {
     expect(reject({...payload(), schemaVersion: 2}))
       .toBe("schemaVersion: unsupported");

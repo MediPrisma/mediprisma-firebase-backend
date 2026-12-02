@@ -1,9 +1,13 @@
 export interface FeedbackRequest {
   reportId?: string;
-  email: string;
+  /** "quick" = the header's 回報 panel; absent = the settings dialog. */
+  source?: "quick";
+  /** Optional (absent or "") only when source is "quick". */
+  email?: string;
   issueType: string;
   severity: string;
-  description: string;
+  /** Optional, with no minimum length, only when source is "quick". */
+  description?: string;
   steps?: string;
   images?: Array<{
     contentType: string;
