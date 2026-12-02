@@ -7,7 +7,7 @@ const EXTENSION_BY_CONTENT_TYPE = {
   "image/webp": "webp",
 } as const;
 
-type FeedbackImageContentType = keyof typeof EXTENSION_BY_CONTENT_TYPE;
+export type FeedbackImageContentType = keyof typeof EXTENSION_BY_CONTENT_TYPE;
 
 export interface ValidatedFeedbackImage {
   contentType: FeedbackImageContentType;
@@ -28,7 +28,7 @@ const MAX_BASE64_LENGTH =
  * @param {string} data - Base64-encoded image bytes.
  * @return {boolean} Whether the string uses canonical base64 syntax.
  */
-function hasCanonicalBase64Syntax(data: string): boolean {
+export function hasCanonicalBase64Syntax(data: string): boolean {
   if (data.length % 4 !== 0) return false;
 
   let contentLength = data.length;
@@ -61,7 +61,7 @@ function hasCanonicalBase64Syntax(data: string): boolean {
  * @param {FeedbackImageContentType} contentType - Claimed MIME type.
  * @return {boolean} Whether the file signature matches the MIME type.
  */
-function hasExpectedSignature(
+export function hasExpectedSignature(
   bytes: Buffer,
   contentType: FeedbackImageContentType,
 ): boolean {

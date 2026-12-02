@@ -12,6 +12,10 @@ import {
   isShortResultText,
   type IdentifierKind,
 } from "./identifier-scan";
+import {
+  hasCanonicalBase64Syntax,
+  hasExpectedSignature,
+} from "../feedback/image-attachments";
 
 export const LAB_DATA_REPORT_SCHEMA_VERSION = 1;
 // Every laboratory row of the patient's cumulative report; real patients
@@ -75,15 +79,16 @@ const DECISIONS = [
 export class LabDataReportError extends Error {
   /**
    * @param {string} reason - Machine-readable reason.
+   * @param {number} status - HTTP status for the refusal.
    */
-  constructor(readonly reason: string) {
+  constructor(readonly reason: string, readonly status: 400 | 413 = 400) {
     super(reason);
     this.name = "LabDataReportError";
   }
 }
 
-const fail = (reason: string): never => {
-  throw new LabDataReportError(reason);
+const fail = (reason: string, status: 400 | 413 = 400): never => {
+  throw new LabDataReportError(reason, status);
 };
 
 type Json = Record<string, unknown>;
@@ -445,6 +450,8 @@ export interface NormalizedLabDataReport {
   rowCount: number;
   /** MediCloud raw rows (empty when none were attached); stored in chunks. */
   rawRows: Json[];
+  /** The decoded screenshot, when one was attached; stored in parts. */
+  screenshot?: NormalizedScreenshot;
   serverDroppedStrings: number;
   /** Panel ids outside PANEL_IDS, stored as "unknown". */
   serverUnknownPanels: number;
@@ -648,6 +655,54 @@ const normalizeRawSource = (
   };
 };
 
+// ── Screenshot (optional) ───────────────────────────────────────────────
+// One image of the screen the reporter was on; the app masks identifiers
+// before capturing it and the server does no image recognition. The bytes
+// must decode cleanly and open with the claimed format's signature — the
+// claimed contentType alone is never trusted.
+export const MAX_SCREENSHOT_BYTES = 1024 * 1024;
+const MAX_SCREENSHOT_BASE64 = Math.ceil(MAX_SCREENSHOT_BYTES / 3) * 4;
+const SCREENSHOT_TYPES = ["image/jpeg", "image/webp"] as const;
+export type ScreenshotContentType = typeof SCREENSHOT_TYPES[number];
+
+export interface NormalizedScreenshot {
+  contentType: ScreenshotContentType;
+  bytes: Buffer;
+}
+
+/**
+ * The screenshot block, strictly.
+ * @param {unknown} value - Submitted block.
+ * @return {NormalizedScreenshot} The decoded image.
+ */
+const normalizeScreenshot = (value: unknown): NormalizedScreenshot => {
+  const shot = expectObject(value, "screenshot");
+  onlyKeys(shot, ["contentType", "data"], "screenshot");
+  const contentType = expectEnum(
+    shot.contentType, SCREENSHOT_TYPES, "screenshot.contentType",
+  );
+  if (typeof shot.data !== "string" || shot.data.length === 0) {
+    return fail("screenshot.data: expected base64");
+  }
+  if (shot.data.length > MAX_SCREENSHOT_BASE64) {
+    return fail("screenshot.data: larger than 1 MB", 413);
+  }
+  if (!hasCanonicalBase64Syntax(shot.data)) {
+    return fail("screenshot.data: expected base64");
+  }
+  const bytes = Buffer.from(shot.data, "base64");
+  if (bytes.toString("base64") !== shot.data) {
+    return fail("screenshot.data: expected base64");
+  }
+  if (bytes.byteLength > MAX_SCREENSHOT_BYTES) {
+    return fail("screenshot.data: larger than 1 MB", 413);
+  }
+  if (!hasExpectedSignature(bytes, contentType)) {
+    return fail("screenshot.data: not the claimed image type");
+  }
+  return {contentType, bytes};
+};
+
 export const normalizeLabDataReport = (
   body: unknown,
 ): NormalizedLabDataReport => {
@@ -656,6 +711,7 @@ export const normalizeLabDataReport = (
     "schemaVersion", "problemType", "description", "includesValues", "scope",
     "context", "rows", "truncatedRows", "excludedNonLabRows",
     "droppedStrings", "submissionKey", "rawSource", "rawSourceError",
+    "screenshot",
   ], "body");
   if (
     payload.submissionKey !== undefined &&
@@ -721,6 +777,9 @@ export const normalizeLabDataReport = (
   if (rawSource && rawSourceError) {
     fail("rawSourceError: raw rows are attached");
   }
+  const screenshot = payload.screenshot === undefined ?
+    undefined :
+    normalizeScreenshot(payload.screenshot);
 
   const report: Json = {
     schemaVersion: LAB_DATA_REPORT_SCHEMA_VERSION,
@@ -754,6 +813,7 @@ export const normalizeLabDataReport = (
     report,
     rowCount: rows.length,
     rawRows: rawSource?.rows ?? [],
+    ...(screenshot && {screenshot}),
     serverDroppedStrings: budget.dropped,
     serverUnknownPanels: budget.unknownPanels,
     ...(typeof payload.submissionKey === "string" &&

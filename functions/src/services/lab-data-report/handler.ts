@@ -20,7 +20,12 @@ import {
 import * as logger from "firebase-functions/logger";
 import {verifyClientKey, verifyFirebaseIdToken} from "../../middleware/auth";
 import {verifyAppCheck} from "../../middleware/appCheck";
-import {LabDataReportError, normalizeLabDataReport} from "./schema";
+import {
+  LabDataReportError,
+  MAX_SCREENSHOT_BYTES,
+  normalizeLabDataReport,
+  type NormalizedScreenshot,
+} from "./schema";
 import {sendLabReportNotice} from "./notify";
 
 const DATABASE_ID = "mediprisma";
@@ -91,7 +96,45 @@ export const RATE_LIMIT_COLLECTION = "labDataReportRateLimits";
 export const SUBMISSION_KEYS_COLLECTION = "labDataReportKeys";
 const SUBMISSION_KEY_TTL_MS = 24 * 60 * 60 * 1000;
 export const RETENTION_DAYS = 90;
-export const MAX_BODY_BYTES = 4 * 1024 * 1024;
+// Rows and raw rows keep their 4 MB; an attached screenshot (≤ 1 MB, sent
+// as base64) rides on top of it.
+export const MAX_BODY_BYTES =
+  4 * 1024 * 1024 + Math.ceil(MAX_SCREENSHOT_BYTES / 3) * 4 + 1024;
+
+// The screenshot is stored as Bytes in the report's row subcollection
+// ("screenshot-0", "screenshot-1"; kind "screenshot"), so the admin-only
+// rules, the 90-day TTL on expireAt and every delete path that removes the
+// report's chunks remove it too. Parts keep each document under Firestore's
+// 1 MiB limit. They carry no `chunk` field, so the row readers (which order
+// by chunk) never download them.
+export const SCREENSHOT_PART_BYTES = 512 * 1024;
+
+/**
+ * Split a screenshot into the documents it is stored as.
+ * @param {NormalizedScreenshot} screenshot - Decoded image.
+ * @return {Array<{id: string, data: object}>} Documents, in order.
+ */
+export const screenshotParts = (
+  screenshot: NormalizedScreenshot,
+): Array<{id: string; data: Record<string, unknown>}> => {
+  const parts: Array<{id: string; data: Record<string, unknown>}> = [];
+  const total = Math.ceil(screenshot.bytes.byteLength / SCREENSHOT_PART_BYTES);
+  for (let part = 0; part < total; part += 1) {
+    parts.push({
+      id: `screenshot-${part}`,
+      data: {
+        kind: "screenshot",
+        part,
+        parts: total,
+        contentType: screenshot.contentType,
+        data: screenshot.bytes.subarray(
+          part * SCREENSHOT_PART_BYTES, (part + 1) * SCREENSHOT_PART_BYTES,
+        ),
+      },
+    });
+  }
+  return parts;
+};
 
 const HOUR_MS = 60 * 60 * 1000;
 // A clinician reporting several panels of one patient stays well inside
@@ -209,9 +252,14 @@ export const handleLabDataReport = async (
     const reason = error instanceof LabDataReportError ?
       error.reason :
       "invalid-json";
+    const status = error instanceof LabDataReportError ? error.status : 400;
     // The reason names a field path, never a submitted value.
     logger.warn("Lab-data report rejected", {reason});
-    res.status(400).json({success: false, error: "Invalid report", reason});
+    res.status(status).json({
+      success: false,
+      error: status === 413 ? "Payload too large" : "Invalid report",
+      reason,
+    });
     return;
   }
 
@@ -245,6 +293,9 @@ export const handleLabDataReport = async (
   // ("raw-000" …, kind "raw"), so the rules, the TTL and the delete path
   // that cover the report's rows cover them too.
   const rawChunks = chunkRows(normalized.rawRows);
+  const shotParts = normalized.screenshot ?
+    screenshotParts(normalized.screenshot) :
+    [];
   const document = {
     ...header,
     reporterUid: user.uid,
@@ -253,6 +304,13 @@ export const handleLabDataReport = async (
     rowChunks: chunkCount,
     rawRowCount: normalized.rawRows.length,
     rawRowChunks: rawChunks.length,
+    ...(normalized.screenshot && {
+      screenshot: {
+        contentType: normalized.screenshot.contentType,
+        bytes: normalized.screenshot.bytes.byteLength,
+        parts: shotParts.length,
+      },
+    }),
     serverDroppedStrings: normalized.serverDroppedStrings,
     serverUnknownPanels: normalized.serverUnknownPanels,
     createdAt: FieldValue.serverTimestamp(),
@@ -288,6 +346,12 @@ export const handleLabDataReport = async (
         {kind: "raw", chunk, rows: chunkRowsList, expireAt},
       );
     });
+    shotParts.forEach(({id, data}) => {
+      batch.create(
+        reportRef.collection(ROWS_SUBCOLLECTION).doc(id),
+        {...data, expireAt},
+      );
+    });
     await batch.commit();
   };
   let reportId = createReportId(now);
@@ -310,6 +374,7 @@ export const handleLabDataReport = async (
     reportId,
     rowCount: normalized.rowCount,
     rawRowCount: normalized.rawRows.length,
+    hasScreenshot: normalized.screenshot !== undefined,
     serverDroppedStrings: normalized.serverDroppedStrings,
     problemType: normalized.report.problemType,
   });

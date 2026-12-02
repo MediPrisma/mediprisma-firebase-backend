@@ -310,6 +310,11 @@
       "indexes": []
     },
     {
+      "collectionGroup": "labDataReportRows",
+      "fieldPath": "data",
+      "indexes": []
+    },
+    {
       "collectionGroup": "labDataReportRateLimits",
       "fieldPath": "expireAt",
       "ttl": true,

@@ -12,9 +12,12 @@ import {
 } from "../functions/src/services/lab-data-report/identifier-scan";
 import {
   LabDataReportError,
+  MAX_SCREENSHOT_BYTES,
   normalizeLabDataReport,
 } from "../functions/src/services/lab-data-report/schema";
 import {
+  SCREENSHOT_PART_BYTES,
+  screenshotParts,
   chunkRows,
   firestoreSize,
   handleLabDataReport,
@@ -442,6 +445,112 @@ describe("normalizeLabDataReport — MediCloud raw rows", () => {
   });
 });
 
+// Synthetic image bytes: a format signature padded with a byte pattern.
+const JPEG_HEAD = [0xff, 0xd8, 0xff, 0xe0];
+const fakeJpeg = (size: number) => {
+  const bytes = Buffer.alloc(size, 0x5a);
+  Buffer.from(JPEG_HEAD).copy(bytes);
+  return bytes;
+};
+const fakeWebp = (size: number) => {
+  const bytes = Buffer.alloc(size, 0x11);
+  bytes.write("RIFF", 0, "ascii");
+  bytes.write("WEBP", 8, "ascii");
+  return bytes;
+};
+const jpegShot = (size = 2048) => ({
+  contentType: "image/jpeg", data: fakeJpeg(size).toString("base64"),
+});
+
+describe("normalizeLabDataReport — screenshot", () => {
+  const rejectWith = (screenshot: unknown) => {
+    try {
+      normalizeLabDataReport({...payload(), screenshot});
+    } catch (error) {
+      const refusal = error as LabDataReportError;
+      return {reason: refusal.reason, status: refusal.status};
+    }
+    throw new Error("expected a rejection");
+  };
+
+  it("has no screenshot when the field is omitted", () => {
+    expect(normalizeLabDataReport(payload()).screenshot).toBeUndefined();
+  });
+
+  it("accepts one JPEG or WebP and keeps it out of the report body", () => {
+    const jpeg = normalizeLabDataReport({...payload(), screenshot: jpegShot()});
+    expect(jpeg.screenshot?.contentType).toBe("image/jpeg");
+    expect(jpeg.screenshot?.bytes.equals(fakeJpeg(2048))).toBe(true);
+    expect(jpeg.report.screenshot).toBeUndefined();
+    const webp = normalizeLabDataReport({...payload(), screenshot: {
+      contentType: "image/webp", data: fakeWebp(64).toString("base64"),
+    }});
+    expect(webp.screenshot?.contentType).toBe("image/webp");
+  });
+
+  it("accepts exactly 1 MB and answers 413 above it", () => {
+    const max = normalizeLabDataReport({
+      ...payload(), screenshot: jpegShot(MAX_SCREENSHOT_BYTES),
+    });
+    expect(max.screenshot?.bytes.byteLength).toBe(MAX_SCREENSHOT_BYTES);
+    expect(rejectWith(jpegShot(MAX_SCREENSHOT_BYTES + 1))).toEqual({
+      reason: "screenshot.data: larger than 1 MB", status: 413,
+    });
+  });
+
+  it("checks the file signature instead of trusting contentType", () => {
+    expect(rejectWith({
+      contentType: "image/jpeg", data: fakeWebp(64).toString("base64"),
+    })).toEqual({
+      reason: "screenshot.data: not the claimed image type", status: 400,
+    });
+    expect(rejectWith({
+      contentType: "image/webp", data: fakeJpeg(64).toString("base64"),
+    }).reason).toBe("screenshot.data: not the claimed image type");
+  });
+
+  it("refuses other types, bad base64 and anything off-contract", () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    expect(rejectWith({contentType: "image/png", data: png.toString("base64")})
+      .reason).toBe("screenshot.contentType: unexpected value");
+    expect(rejectWith({contentType: "image/jpeg", data: "data:image/jpeg;base64,/9j/"})
+      .reason).toBe("screenshot.data: expected base64");
+    expect(rejectWith({contentType: "image/jpeg", data: "/9j/4A="}).reason)
+      .toBe("screenshot.data: expected base64");
+    expect(rejectWith({contentType: "image/jpeg", data: ""}).reason)
+      .toBe("screenshot.data: expected base64");
+    expect(rejectWith({...jpegShot(), name: "a.jpg"}).reason)
+      .toBe("screenshot: unexpected field");
+    expect(rejectWith(null).reason).toBe("screenshot: expected object");
+    expect(rejectWith([jpegShot()]).reason).toBe("screenshot: expected object");
+  });
+});
+
+describe("screenshotParts", () => {
+  it("splits 1 MB into two parts under the document limit, in order", () => {
+    const bytes = fakeJpeg(MAX_SCREENSHOT_BYTES);
+    const parts = screenshotParts({contentType: "image/jpeg", bytes});
+    expect(parts.map((part) => part.id))
+      .toEqual(["screenshot-0", "screenshot-1"]);
+    for (const part of parts) {
+      expect((part.data.data as Buffer).byteLength)
+        .toBeLessThanOrEqual(SCREENSHOT_PART_BYTES);
+      expect(part.data).toMatchObject({
+        kind: "screenshot", parts: 2, contentType: "image/jpeg",
+      });
+      // No `chunk`: row readers order by chunk and never fetch these.
+      expect(part.data.chunk).toBeUndefined();
+    }
+    expect(Buffer.concat(parts.map((part) => part.data.data as Buffer))
+      .equals(bytes)).toBe(true);
+  });
+
+  it("stores a small screenshot as one part", () => {
+    expect(screenshotParts({contentType: "image/webp", bytes: fakeWebp(64)}))
+      .toHaveLength(1);
+  });
+});
+
 describe("handleLabDataReport (Firestore emulator)", () => {
   beforeAll(() => {
     if (getApps().length === 0) initializeApp({projectId: "demo-mediprisma"});
@@ -533,6 +642,59 @@ describe("handleLabDataReport (Firestore emulator)", () => {
     for (const doc of all.docs) {
       expect(doc.get("expireAt").toMillis()).toBe(data.expireAt.toMillis());
     }
+  });
+
+  it("stores a screenshot with the report TTL and deletes it with the report", async () => {
+    (sendLabReportNotice as jest.Mock).mockClear();
+    signIn(uid("screenshot"));
+    const bytes = fakeJpeg(MAX_SCREENSHOT_BYTES);
+    const res = mockRes();
+    await handleLabDataReport(mockReq({
+      ...payload(), screenshot: {
+        contentType: "image/jpeg", data: bytes.toString("base64"),
+      },
+    }) as never, res as never);
+    expect(res.statusCode).toBe(200);
+    const db = getFirestore("mediprisma");
+    const reportRef = db.collection(REPORTS_COLLECTION)
+      .doc((res.body as {reportId: string}).reportId);
+    const data = (await reportRef.get()).data()!;
+    expect(data.screenshot).toEqual({
+      contentType: "image/jpeg", bytes: MAX_SCREENSHOT_BYTES, parts: 2,
+    });
+    const all = await reportRef.collection(ROWS_SUBCOLLECTION).get();
+    const shots = all.docs.filter((doc) => doc.get("kind") === "screenshot")
+      .sort((a, b) => a.get("part") - b.get("part"));
+    expect(shots.map((doc) => doc.id)).toEqual(["screenshot-0", "screenshot-1"]);
+    expect(Buffer.concat(shots.map((doc) =>
+      Buffer.from(doc.get("data") as Uint8Array))).equals(bytes)).toBe(true);
+    for (const doc of shots) {
+      expect(doc.get("expireAt").toMillis()).toBe(data.expireAt.toMillis());
+    }
+    // Row readers order by chunk, so they never download the image.
+    const ordered = await reportRef.collection(ROWS_SUBCOLLECTION)
+      .orderBy("chunk").get();
+    expect(ordered.docs.some((doc) => doc.get("kind") === "screenshot"))
+      .toBe(false);
+    // The notice never mentions the screenshot.
+    const notice = (sendLabReportNotice as jest.Mock).mock.calls[0][0];
+    const mail = composeLabReportNotice(notice);
+    expect(`${mail.subject}${mail.text}${mail.html}`)
+      .not.toMatch(/截圖|screenshot/i);
+    // Deleting the report (scripts/lab-data-reports.mjs resolve) takes it too.
+    await db.recursiveDelete(reportRef);
+    expect((await reportRef.collection(ROWS_SUBCOLLECTION).get()).size).toBe(0);
+  });
+
+  it("answers 413 for an oversize screenshot", async () => {
+    signIn(uid("screenshot-big"));
+    const res = mockRes();
+    await handleLabDataReport(mockReq({
+      ...payload(), screenshot: jpegShot(MAX_SCREENSHOT_BYTES + 1),
+    }) as never, res as never);
+    expect(res.statusCode).toBe(413);
+    expect((res.body as {reason: string}).reason)
+      .toBe("screenshot.data: larger than 1 MB");
   });
 
   it("mails a metadata-only notice once per stored report", async () => {
