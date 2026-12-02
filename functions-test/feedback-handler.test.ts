@@ -234,6 +234,22 @@ describe("production feedback handler attachments", () => {
       }
     });
 
+    it("forwards one screenshot through the existing images array", async () => {
+      const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0])
+        .toString("base64");
+      const response = await send(quickRequest({
+        email: "", description: "", issueType: "ui",
+        images: [{contentType: "image/jpeg", data: jpeg}],
+      }));
+
+      expect(response.statusCode).toBe(200);
+      expect(mockSend.mock.calls[0][0].attachments).toEqual([{
+        filename: "feedback-image-1.jpg",
+        content: jpeg,
+        contentType: "image/jpeg",
+      }]);
+    });
+
     it("still rejects an invalid email", async () => {
       expect((await send(quickRequest({email: "not-an-email"}))).statusCode)
         .toBe(400);

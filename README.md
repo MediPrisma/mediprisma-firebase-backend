@@ -202,14 +202,15 @@ firebase deploy --only functions:dev                    # 整個 dev 組
 App 端「回報檢驗資料問題」（mediprisma-app `features/lab-data-report/`，隱私政策 §2.10）逐列預覽並二次確認後送出。沿用既有 header（`Content-Type: application/json`、`Authorization: Bearer <Firebase ID token>`，匿名可、`X-Firebase-AppCheck`），**不新增 header**，所以不需要先改 CORS allowlist。
 
 - 正式組 CORS 只放 `mediprisma.tw`、`voho0000.github.io`（與 Gateway 同一份 `ALLOWED_ORIGINS`／預設清單）；App Check 依 `APPCHECK_ENFORCE`。
-- 驗證：body ≤ 4 MB、schemaVersion 1 嚴格 schema（未知欄位一律 400）、最多 3,000 列（整位病人的累積報告檢驗；2026-09-27 真實資料最多約 1,400 列）；app 與此處共用同一套身分資料樣式（`services/lab-data-report/identifier-scan.ts` ↔ app `features/lab-data-report/utils/identifier-scan.ts`，兩邊測試共用同一組 vectors）。來源字串命中就丟掉並計數；說明欄命中則 400 `description-identifier:<kinds>`。
+- 驗證：body ≤ 4 MB（附截圖時另加截圖的 base64 大小）、schemaVersion 1 嚴格 schema（未知欄位一律 400）、最多 3,000 列（整位病人的累積報告檢驗；2026-09-27 真實資料最多約 1,400 列）；app 與此處共用同一套身分資料樣式（`services/lab-data-report/identifier-scan.ts` ↔ app `features/lab-data-report/utils/identifier-scan.ts`，兩邊測試共用同一組 vectors）。來源字串命中就丟掉並計數；說明欄命中則 400 `description-identifier:<kinds>`。
 - 限流：加鹽雜湊 uid 每小時 10 次、雜湊 IP 每小時 30 次（`labDataReportRateLimits`，1 小時 TTL）。
 - 重送去重：app 附 `submissionKey`（整份 payload 的 SHA-256）；`labDataReportKeys/{hash(uid:key)}` 記 `reportId`（1 天 TTL），同 uid 同內容再送直接回原編號。client timeout 60 秒＝Function timeout。
 - 寫入 `labDataReports/{LDR-YYYYMMDD-XXXXXXXX}`：報告內容＋`reporterUid`、`reporterIsAnonymous`、`rowCount`、`serverDroppedStrings`、`createdAt`、`expireAt`（+90 天，只是上限）。規則：只有開發者管理帳號（`isLabDataReportAdmin()`＝`isFeatureRequestAdmin()`，驗證過的 voho0000@gmail.com）可讀、可刪（報告與 row chunks）；任何 client 都不能新增或修改。
 - 資料列依 Firestore 計算的大小分段（每段 ≤ 800 KB、最多 250 列；單一文件上限 1 MiB，一列最大約 12 KB），存成 `labDataReports/{id}/labDataReportRows/{000…}`，與報告同一個 batch 原子寫入；報告文件本身不含 `rows`，有 `rowCount`、`rowChunks`。
+- 截圖（選填）：頂層 `screenshot: {contentType: "image/jpeg"|"image/webp", data: <base64>}`，一張、解碼後 ≤ 1 MB（超過回 413）；base64 要正規、檔頭要符合宣稱的類型，否則 400。沒有截圖時省略欄位。存成 Bytes 於同一個 `labDataReportRows` 子集合的 `screenshot-0`、`screenshot-1`（`kind: "screenshot"`，每份 ≤ 512 KB，同一個 batch、同一個 `expireAt`），所以讀取權限、TTL 與刪除（app 檢視頁刪除、`lab-data-reports.mjs resolve`）都與資料列相同；這些文件沒有 `chunk` 欄位，依 `chunk` 排序讀資料列時不會被讀到。報告文件記 `screenshot: {contentType, bytes, parts}`。通知信不提截圖。
 - 分類 id 只接受 app 的 13 個固定值（`PANEL_IDS`，對應 app `LAB_CATEGORIES`）；其他值一律存成 `unknown` 並記在 `serverUnknownPanels`，不讓自由文字進資料庫或通知信。app 新增分類時要同步更新這份清單。
 - 拒絕原因只寫 schema 路徑（例如 `rows[0]: unexpected field`），不回帶送來的欄位名稱——那是對方可控的文字，會進日誌也會回傳給 client。
-- **TTL policy** 設在 `firestore.indexes.json` 的 `fieldOverrides`（`labDataReports` 與 `labDataReportRows` 的 `expireAt`，並把 chunk 的 `rows` 排除索引）；部署 `firebase deploy --only firestore`（named database 時 `firestore:rules` 單獨指定無效）。Firestore 通常在到期後 24 小時內刪除。
+- **TTL policy** 設在 `firestore.indexes.json` 的 `fieldOverrides`（`labDataReports` 與 `labDataReportRows` 的 `expireAt`，並把 chunk 的 `rows` 與截圖的 `data` 排除索引）；部署 `firebase deploy --only firestore`（named database 時 `firestore:rules` 單獨指定無效）。Firestore 通常在到期後 24 小時內刪除。
 - **新回報通知信**：寫入成功後經 Resend 寄給 voho0000@gmail.com（`RESEND_API_KEY`，與 sendFeedback 同一把），只含回報編號、勾選分類、問題類型、各分類列數、資料來源與檢視連結；不含說明、醫院、檢驗項目、代碼或數值（`notify.ts`，有測試鎖住）。寄信失敗不影響回報成功；重送去重時不會再寄。連結預設 `https://mediprisma.tw/app/lab-reports?id=…`（`LAB_REPORT_VIEWER_URL` 可改）。
 - **檢視頁**：app 的 `/lab-reports`（不從臨床畫面連過去）。用管理帳號登入後列出回報，每份依分類重建成累積報告格子（天 × 欄位，欄名下方是分類規則），點格子看原始欄位；可下載 JSON、按「已處理，刪除」。
 - **處理完即刪**（隱私政策承諾「問題處理完即刪除，最長保存 90 天」）：檢視頁的「已處理，刪除」，或 CLI（需要 production Admin credentials：`gcloud auth application-default login`）。`resolve` 預設 dry run，加 `--apply --confirm-project=<id>` 才真的刪。
