@@ -27,7 +27,6 @@ import {
   ROWS_SUBCOLLECTION,
 } from "../functions/src/services/lab-data-report/handler";
 import {verifyFirebaseIdToken} from "../functions/src/middleware/auth";
-import {HOSPITAL_SITE_CODES} from "../functions/src/config/sites";
 import {
   composeLabReportNotice,
   sendLabReportNotice,
@@ -211,13 +210,17 @@ describe("normalizeLabDataReport", () => {
     expect(reject({...payload(), rows: []})).toBe("rows: empty");
   });
 
-  it("accepts every listed hospital site and unknown; rejects anything else", () => {
-    for (const site of [...HOSPITAL_SITE_CODES, "unknown"]) {
+  it("takes any well-formed site code; rejects a malformed one", () => {
+    // Listed sites, unknown, and a code the app may add later.
+    for (const site of ["vghtpe", "savh", "ysvh", "unknown", "newbranch-2"]) {
       const body = payload();
       body.context.site = site;
       expect(normalizeLabDataReport(body).report.context).toMatchObject({site});
     }
-    for (const site of ["tvgh", "VGHTPE", "", 1, null]) {
+    for (const site of [
+      "VGHTPE", "", "a", "9savh", "-savh", "sa vh", "savh\n", "a".repeat(33),
+      1, null,
+    ]) {
       const body = payload();
       body.context.site = site;
       expect(reject(body)).toBe("context.site: unexpected value");
