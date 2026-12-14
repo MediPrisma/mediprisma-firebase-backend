@@ -27,6 +27,7 @@ import {
   ROWS_SUBCOLLECTION,
 } from "../functions/src/services/lab-data-report/handler";
 import {verifyFirebaseIdToken} from "../functions/src/middleware/auth";
+import {HOSPITAL_SITE_CODES} from "../functions/src/config/sites";
 import {
   composeLabReportNotice,
   sendLabReportNotice,
@@ -208,6 +209,19 @@ describe("normalizeLabDataReport", () => {
     expect(reject({...payload(), scope: {flaggedCategories: [7], categories: []}}))
       .toBe("scope.flaggedCategories[0]: expected a panel id");
     expect(reject({...payload(), rows: []})).toBe("rows: empty");
+  });
+
+  it("accepts every listed hospital site and unknown; rejects anything else", () => {
+    for (const site of [...HOSPITAL_SITE_CODES, "unknown"]) {
+      const body = payload();
+      body.context.site = site;
+      expect(normalizeLabDataReport(body).report.context).toMatchObject({site});
+    }
+    for (const site of ["tvgh", "VGHTPE", "", 1, null]) {
+      const body = payload();
+      body.context.site = site;
+      expect(reject(body)).toBe("context.site: unexpected value");
+    }
   });
 
   it("never echoes a submitted field name (it could carry an identifier)", () => {
