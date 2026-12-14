@@ -16,7 +16,7 @@ import {
   hasCanonicalBase64Syntax,
   hasExpectedSignature,
 } from "../feedback/image-attachments";
-import {HOSPITAL_SITE_CODES} from "../../config/sites";
+import {isSiteCode} from "../../config/sites";
 
 export const LAB_DATA_REPORT_SCHEMA_VERSION = 1;
 // Every laboratory row of the patient's cumulative report; real patients
@@ -42,9 +42,6 @@ const PROBLEM_TYPES = [
 const DATA_SOURCES = [
   "medcloud", "nhi", "smart", "demo", "import", "unknown",
 ] as const;
-// A site the app could not resolve is sent as "unknown"; any other value is
-// rejected, never recorded as the main hospital.
-const SITES = [...HOSPITAL_SITE_CODES, "unknown"] as const;
 // Every observation-category code but laboratory (app:
 // features/lab-data-report/utils/laboratory-scope.ts).
 const NON_LAB_CATEGORY_CODES = new Set([
@@ -130,6 +127,12 @@ const expectEnum = <T extends string>(
     (allowed as readonly string[]).includes(value) ?
       value as T :
       fail(`${where}: unexpected value`);
+
+// Any well-formed site code is taken as sent ("unknown" when the app could not
+// resolve one); a malformed value is rejected, never recorded as the main
+// hospital.
+const expectSiteCode = (value: unknown, where: string): string =>
+  isSiteCode(value) ? value : fail(`${where}: unexpected value`);
 
 const expectInteger = (
   value: unknown,
@@ -795,7 +798,7 @@ export const normalizeLabDataReport = (
       dataSource: expectEnum(
         context.dataSource, DATA_SOURCES, "context.dataSource",
       ),
-      site: expectEnum(context.site, SITES, "context.site"),
+      site: expectSiteCode(context.site, "context.site"),
       language: language ?? "unknown",
       nameMode: expectEnum(context.nameMode, NAME_MODES, "context.nameMode"),
     },

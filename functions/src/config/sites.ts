@@ -1,14 +1,9 @@
-// The hospital sites MediPrisma serves. To add a branch, add one entry here;
-// validation derives from this list. Each repo keeps its own copy (plan:
-// MediPrisma/planning plans/2026-12-13-branch-sites.md); there is no
-// cross-repo sync. A guard test fails on site-code literals anywhere else.
-export const HOSPITAL_SITES = [
-  {code: "vghtpe", name: "臺北榮民總醫院"},
-  {code: "savh", name: "臺北榮民總醫院蘇澳分院"},
-  {code: "ysvh", name: "臺北榮民總醫院員山分院"},
-] as const;
+// Hospital site codes are checked by format only. The list of sites lives in
+// mediprisma-app; this backend takes any well-formed code, so a new branch
+// needs no change here (plan: MediPrisma/planning
+// plans/2026-12-13-branch-sites.md, 院區登錄). A guard test fails on
+// site-code literals in functions/src.
+export const SITE_CODE_PATTERN = /^[a-z][a-z0-9-]{1,31}$/;
 
-export type HospitalSiteCode = typeof HOSPITAL_SITES[number]["code"];
-
-export const HOSPITAL_SITE_CODES: readonly HospitalSiteCode[] =
-  HOSPITAL_SITES.map((site) => site.code);
+export const isSiteCode = (value: unknown): value is string =>
+  typeof value === "string" && SITE_CODE_PATTERN.test(value);
