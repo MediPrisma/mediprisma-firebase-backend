@@ -3,6 +3,7 @@
 // Check are mocked; everything Firestore-side is the real Admin SDK.
 import {readFileSync} from "node:fs";
 import {join} from "node:path";
+import {gzipSync} from "node:zlib";
 import {getApps, initializeApp} from "firebase-admin/app";
 import {getFirestore} from "firebase-admin/firestore";
 import {
@@ -25,6 +26,9 @@ import {
   RATE_LIMIT_COLLECTION,
   REPORTS_COLLECTION,
   ROWS_SUBCOLLECTION,
+  INFLATED_REPORT_BODY_BYTES,
+  REPORT_BODY_BYTES,
+  unpackLabDataReport,
 } from "../functions/src/services/lab-data-report/handler";
 import {verifyFirebaseIdToken} from "../functions/src/middleware/auth";
 import {
@@ -575,6 +579,59 @@ describe("screenshotParts", () => {
   it("stores a small screenshot as one part", () => {
     expect(screenshotParts({contentType: "image/webp", bytes: fakeWebp(64)}))
       .toHaveLength(1);
+  });
+});
+
+describe("unpackLabDataReport", () => {
+  const gz = (value: unknown) =>
+    gzipSync(Buffer.from(JSON.stringify(value))).toString("base64");
+
+  it("passes a plain report through with the wire size and the 4 MiB limit", () => {
+    const body = payload();
+    expect(unpackLabDataReport(body, 1234)).toEqual({
+      report: body, bytes: 1234, limit: REPORT_BODY_BYTES,
+    });
+  });
+
+  it("inflates a gzipped report and measures it against the larger limit", () => {
+    const body = {...payload(), rawSource: RAW_SOURCE};
+    const unpacked = unpackLabDataReport({gzipReport: gz(body)}, 99);
+    expect(unpacked.report).toEqual(body);
+    expect(unpacked.bytes).toBe(Buffer.byteLength(JSON.stringify(body)));
+    expect(unpacked.limit).toBe(INFLATED_REPORT_BODY_BYTES);
+    // The inflated report goes through the same validation as a plain one.
+    expect(normalizeLabDataReport(unpacked.report).rawRows.length)
+      .toBe(normalizeLabDataReport(body).rawRows.length);
+  });
+
+  it("answers 413 for a body that inflates past the limit", () => {
+    const bomb = gzipSync(Buffer.alloc(INFLATED_REPORT_BODY_BYTES + 3 * 1024 * 1024, 0x20))
+      .toString("base64");
+    expect(bomb.length).toBeLessThan(64 * 1024);
+    try {
+      unpackLabDataReport({gzipReport: bomb}, bomb.length);
+      throw new Error("expected a refusal");
+    } catch (error) {
+      expect(error).toBeInstanceOf(LabDataReportError);
+      expect((error as LabDataReportError).status).toBe(413);
+    }
+  });
+
+  it.each([
+    ["a non-string", {gzipReport: 1}, "gzipReport: unexpected value"],
+    ["another field beside it", {gzipReport: "AAAA", rows: []}, "gzipReport: unexpected value"],
+    ["text that is not base64", {gzipReport: "not base64!"}, "gzipReport: unexpected value"],
+    ["base64 that is not gzip", {gzipReport: Buffer.from("{}").toString("base64")}, "gzipReport: not gzip"],
+    ["gzip that is not JSON", {gzipReport: gzipSync(Buffer.from("{")).toString("base64")}, "gzipReport: not JSON"],
+  ])("refuses %s", (_label, body, reason) => {
+    try {
+      unpackLabDataReport(body, 10);
+      throw new Error("expected a refusal");
+    } catch (error) {
+      expect(error).toBeInstanceOf(LabDataReportError);
+      expect((error as LabDataReportError).reason).toBe(reason);
+      expect((error as LabDataReportError).status).toBe(400);
+    }
   });
 });
 

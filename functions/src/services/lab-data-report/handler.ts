@@ -11,6 +11,7 @@
 // on `expireAt` (90 days) is only the ceiling for reports nobody got to.
 import type {Request, Response} from "express";
 import {createHash, randomBytes} from "crypto";
+import {gunzipSync} from "zlib";
 import {getApps, initializeApp} from "firebase-admin/app";
 import {
   FieldValue,
@@ -100,8 +101,61 @@ export const RETENTION_DAYS = 90;
 // (≤ 1 MB, sent as base64) may add its own size on top. MAX_BODY_BYTES is
 // the absolute ceiling checked before parsing.
 export const REPORT_BODY_BYTES = 4 * 1024 * 1024;
+const SCREENSHOT_BASE64_BYTES = Math.ceil(MAX_SCREENSHOT_BYTES / 3) * 4;
 export const MAX_BODY_BYTES =
-  REPORT_BODY_BYTES + Math.ceil(MAX_SCREENSHOT_BYTES / 3) * 4 + 1024;
+  REPORT_BODY_BYTES + SCREENSHOT_BASE64_BYTES + 1024;
+// A report may arrive gzipped: `{"gzipReport": "<base64 of gzip(JSON)>"}`,
+// still application/json so the request needs no new header. The wire body
+// keeps MAX_BODY_BYTES; the report inside may be this large (again without
+// its screenshot). Everything is written in one Firestore batch, whose
+// request limit is 10 MiB — do not raise this without splitting the write.
+export const INFLATED_REPORT_BODY_BYTES = 8 * 1024 * 1024;
+
+/**
+ * The report in a request body, with the size its limit is measured on.
+ * @param {unknown} body - The parsed JSON request body.
+ * @param {number} wireBytes - The request body's size.
+ * @return {{report: unknown, bytes: number, limit: number}} The report
+ * (unvalidated), its size and the limit for that size, screenshot aside.
+ */
+export const unpackLabDataReport = (
+  body: unknown,
+  wireBytes: number,
+): {report: unknown; bytes: number; limit: number} => {
+  const packed = (body as {gzipReport?: unknown} | null)?.gzipReport;
+  if (packed === undefined) {
+    return {report: body, bytes: wireBytes, limit: REPORT_BODY_BYTES};
+  }
+  if (
+    typeof packed !== "string" ||
+    Object.keys(body as object).length !== 1 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(packed)
+  ) {
+    throw new LabDataReportError("gzipReport: unexpected value");
+  }
+  let inflated: Buffer;
+  try {
+    inflated = gunzipSync(Buffer.from(packed, "base64"), {
+      // Stops a small body from inflating without bound.
+      maxOutputLength: INFLATED_REPORT_BODY_BYTES + SCREENSHOT_BASE64_BYTES,
+    });
+  } catch (error) {
+    throw (error as {code?: string}).code === "ERR_BUFFER_TOO_LARGE" ?
+      new LabDataReportError("gzipReport: too large", 413) :
+      new LabDataReportError("gzipReport: not gzip");
+  }
+  let report: unknown;
+  try {
+    report = JSON.parse(inflated.toString("utf8"));
+  } catch {
+    throw new LabDataReportError("gzipReport: not JSON");
+  }
+  return {
+    report,
+    bytes: inflated.length,
+    limit: INFLATED_REPORT_BODY_BYTES,
+  };
+};
 
 // The screenshot is stored as Bytes in the report's row subcollection
 // ("screenshot-0", "screenshot-1"; kind "screenshot"), so the admin-only
@@ -248,14 +302,18 @@ export const handleLabDataReport = async (
 
   let normalized;
   try {
-    const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
-    const shotData = body?.screenshot?.data;
+    const {report, bytes, limit} = unpackLabDataReport(
+      typeof req.body === "string" ? JSON.parse(req.body) : req.body,
+      bodyBytes(req),
+    );
+    const shotData =
+      (report as {screenshot?: {data?: unknown}} | null)?.screenshot?.data;
     const shotBytes = typeof shotData === "string" ? shotData.length : 0;
-    if (bodyBytes(req) - shotBytes > REPORT_BODY_BYTES) {
+    if (bytes - shotBytes > limit) {
       res.status(413).json({success: false, error: "Payload too large"});
       return;
     }
-    normalized = normalizeLabDataReport(body);
+    normalized = normalizeLabDataReport(report);
   } catch (error) {
     const reason = error instanceof LabDataReportError ?
       error.reason :
