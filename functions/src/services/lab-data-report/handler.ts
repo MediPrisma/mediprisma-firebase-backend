@@ -107,8 +107,9 @@ export const MAX_BODY_BYTES =
 // A report may arrive gzipped: `{"gzipReport": "<base64 of gzip(JSON)>"}`,
 // still application/json so the request needs no new header. The wire body
 // must fit REPORT_BODY_BYTES, screenshot included; the report inside may be
-// this large (without its screenshot). Everything is written in one Firestore batch, whose
-// request limit is 10 MiB — do not raise this without splitting the write.
+// this large (without its screenshot). Everything is written in one Firestore
+// batch, whose request limit is 10 MiB — do not raise this without
+// splitting the write.
 export const INFLATED_REPORT_BODY_BYTES = 8 * 1024 * 1024;
 
 /**
