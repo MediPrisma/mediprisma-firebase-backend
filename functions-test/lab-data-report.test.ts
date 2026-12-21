@@ -458,6 +458,10 @@ describe("normalizeLabDataReport — MediCloud raw rows", () => {
   it("records why raw rows are missing", () => {
     const body = {...payload(), rawSourceError: "PATIENT_UNVERIFIED"};
     expect(normalizeLabDataReport(body).report.rawSourceError).toBe("PATIENT_UNVERIFIED");
+    expect(
+      normalizeLabDataReport({...payload(), rawSourceError: "TOO_LARGE"})
+        .report.rawSourceError,
+    ).toBe("TOO_LARGE");
     expect(reject({...payload(), rawSourceError: "SOMETHING"})).toBe("rawSourceError: unexpected value");
   });
 });

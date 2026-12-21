@@ -500,6 +500,9 @@ export const RAW_ERRORS = [
   "NOT_AVAILABLE", "EXPIRED", "BUNDLE_MISMATCH", "PATIENT_MISMATCH",
   "PATIENT_UNVERIFIED", "CONTEXT_CHANGED", "REQUEST_IN_PROGRESS",
   "INVALID_REQUEST", "READ_FAILED", "EXTENSION_UNAVAILABLE", "NO_LAB_SOURCE",
+  // The sender left the raw rows out of this copy: with them the report
+  // would not fit the body limit.
+  "TOO_LARGE",
 ] as const;
 const RAW_DAY_LIMIT = 40000;
 /** The extension's manifest version: 1–4 dot-separated integers
