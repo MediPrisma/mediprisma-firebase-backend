@@ -203,7 +203,7 @@ App 端「回報檢驗資料問題」（mediprisma-app `features/lab-data-report
 
 - 正式組 CORS 只放 `mediprisma.tw`、`voho0000.github.io`（與 Gateway 同一份 `ALLOWED_ORIGINS`／預設清單）；App Check 依 `APPCHECK_ENFORCE`。
 - 驗證：body ≤ 4 MB（附截圖時另加截圖的 base64 大小）、schemaVersion 1 嚴格 schema（未知欄位一律 400）、最多 3,000 列（整位病人的累積報告檢驗；2026-09-27 真實資料最多約 1,400 列）；app 與此處共用同一套身分資料樣式（`services/lab-data-report/identifier-scan.ts` ↔ app `features/lab-data-report/utils/identifier-scan.ts`，兩邊測試共用同一組 vectors）。來源字串命中就丟掉並計數；說明欄命中則 400 `description-identifier:<kinds>`。
-- 壓縮（選填）：body 可改送 `{"gzipReport": "<回報 JSON 經 gzip 後的 base64>"}`（仍是 `application/json`，不需新 header）。傳輸的 body 上限不變；解壓後的回報上限 8 MiB（同樣不計截圖），超過回 413，之後的驗證與未壓縮時相同。整份回報仍寫在同一個 Firestore batch（單次請求上限 10 MiB），要再調高上限得先拆寫入。
+- 壓縮（選填）：body 可改送 `{"gzipReport": "<回報 JSON 經 gzip 後的 base64>"}`（仍是 `application/json`，不需新 header）。壓縮後傳輸的 body 上限 4 MiB（截圖已包在裡面，不另加額度）；解壓後的回報上限 8 MiB（不計截圖），超過回 413，之後的驗證與未壓縮時相同。整份回報仍寫在同一個 Firestore batch（單次請求上限 10 MiB），要再調高上限得先拆寫入。
 - 限流：加鹽雜湊 uid 每小時 10 次、雜湊 IP 每小時 30 次（`labDataReportRateLimits`，1 小時 TTL）。
 - 重送去重：app 附 `submissionKey`（整份 payload 的 SHA-256）；`labDataReportKeys/{hash(uid:key)}` 記 `reportId`（1 天 TTL），同 uid 同內容再送直接回原編號。client timeout 60 秒＝Function timeout。
 - 寫入 `labDataReports/{LDR-YYYYMMDD-XXXXXXXX}`：報告內容＋`reporterUid`、`reporterIsAnonymous`、`rowCount`、`serverDroppedStrings`、`createdAt`、`expireAt`（+90 天，只是上限）。規則：只有開發者管理帳號（`isLabDataReportAdmin()`＝`isFeatureRequestAdmin()`，驗證過的 voho0000@gmail.com）可讀、可刪（報告與 row chunks）；任何 client 都不能新增或修改。

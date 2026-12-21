@@ -604,6 +604,22 @@ describe("unpackLabDataReport", () => {
       .toBe(normalizeLabDataReport(body).rawRows.length);
   });
 
+  it("holds the gzipped wire body to 4 MiB, with or without a screenshot", () => {
+    const refusal = (body: unknown, wireBytes: number) => {
+      try {
+        unpackLabDataReport({gzipReport: gz(body)}, wireBytes);
+        return 200;
+      } catch (error) {
+        return (error as LabDataReportError).status;
+      }
+    };
+    const withShot = {...payload(), screenshot: jpegShot(64)};
+    for (const body of [payload(), withShot]) {
+      expect(refusal(body, REPORT_BODY_BYTES)).toBe(200);
+      expect(refusal(body, REPORT_BODY_BYTES + 1)).toBe(413);
+    }
+  });
+
   it("answers 413 for a body that inflates past the limit", () => {
     const bomb = gzipSync(Buffer.alloc(INFLATED_REPORT_BODY_BYTES + 3 * 1024 * 1024, 0x20))
       .toString("base64");

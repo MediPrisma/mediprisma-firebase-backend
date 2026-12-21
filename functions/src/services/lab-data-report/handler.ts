@@ -106,8 +106,8 @@ export const MAX_BODY_BYTES =
   REPORT_BODY_BYTES + SCREENSHOT_BASE64_BYTES + 1024;
 // A report may arrive gzipped: `{"gzipReport": "<base64 of gzip(JSON)>"}`,
 // still application/json so the request needs no new header. The wire body
-// keeps MAX_BODY_BYTES; the report inside may be this large (again without
-// its screenshot). Everything is written in one Firestore batch, whose
+// must fit REPORT_BODY_BYTES, screenshot included; the report inside may be
+// this large (without its screenshot). Everything is written in one Firestore batch, whose
 // request limit is 10 MiB — do not raise this without splitting the write.
 export const INFLATED_REPORT_BODY_BYTES = 8 * 1024 * 1024;
 
@@ -132,6 +132,11 @@ export const unpackLabDataReport = (
     !/^[A-Za-z0-9+/]+={0,2}$/.test(packed)
   ) {
     throw new LabDataReportError("gzipReport: unexpected value");
+  }
+  // The gzipped body carries its screenshot inside, so it gets no screenshot
+  // allowance on top: what travels stays within the plain report's limit.
+  if (wireBytes > REPORT_BODY_BYTES) {
+    throw new LabDataReportError("gzipReport: too large", 413);
   }
   let inflated: Buffer;
   try {
