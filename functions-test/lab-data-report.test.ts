@@ -275,7 +275,7 @@ describe("normalizeLabDataReport", () => {
 
   it("drops row strings that look like identifiers or narrative", () => {
     const body = payload();
-    body.rows[0].performer = ["病人 F203XXX511", "測試醫院"];
+    body.rows[0].performer = ["病人 A123XXX789", "測試醫院"];
     body.rows[0].referenceRange = [{text: "採檢 2026/03/01"}];
     body.rows[0].value = {kind: "string", value: "大量白血球與細菌建議臨床追蹤並重新採檢", length: 19};
     const {report, serverDroppedStrings} = normalizeLabDataReport(body);
@@ -414,7 +414,7 @@ describe("normalizeLabDataReport — MediCloud raw rows", () => {
       b.rawSource.producer = "other";
     }, "rawSource.producer: unexpected value"],
     ["an unexpected block field", (b: any) => {
-      b.rawSource.patient = "F203XXX511";
+      b.rawSource.patient = "A123XXX789";
     }, "rawSource: unexpected field"],
     ["a field name that is not a plain name", (b: any) => {
       b.rawSource.unknownFields = ["a b"];
